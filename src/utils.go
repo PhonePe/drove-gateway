@@ -158,7 +158,12 @@ func persistStateToDisk(state PersistedDataManagerState) {
 			}).Warn("Timed out waiting for datamanager state persistence")
 			updateDiskIOHealth(false, "Disk write timed out for datamanager state")
 			go func() {
-				<-errCh
+				if err := <-errCh; err != nil {
+					logger.WithFields(logrus.Fields{
+						"error": err.Error(),
+						"path":  getStatePersistenceFilePath(),
+					}).Warn("Timed-out datamanager state persistence eventually failed")
+				}
 				atomic.StoreInt32(&persistStateToDiskInFlight, 0)
 			}()
 			return

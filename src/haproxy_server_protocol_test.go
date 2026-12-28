@@ -262,9 +262,9 @@ func TestReconcileAllBackendsRespectsServerProtocolTagOnRollingUpgrade(t *testin
 	}
 
 	want := map[string]string{
-		vhost + "/server_127.0.0.2_50051":     "127.0.0.2:50051 on-marked-down shutdown-sessions proto h2",
-		tlsVhost + "/server_127.0.0.3_50051":  "127.0.0.3:50051 on-marked-down shutdown-sessions ssl verify none proto h2",
-		httpVhost + "/server_127.0.0.4_8080":  "127.0.0.4:8080 on-marked-down shutdown-sessions",
+		vhost + "/server_127.0.0.2_50051":    "127.0.0.2:50051 on-marked-down shutdown-sessions proto h2",
+		tlsVhost + "/server_127.0.0.3_50051": "127.0.0.3:50051 on-marked-down shutdown-sessions ssl verify none proto h2",
+		httpVhost + "/server_127.0.0.4_8080": "127.0.0.4:8080 on-marked-down shutdown-sessions",
 	}
 
 	if len(gotByKey) != len(want) {
