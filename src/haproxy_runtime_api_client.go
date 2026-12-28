@@ -34,16 +34,31 @@ var apiOpContextTimeoutDurations = map[string]time.Duration{
 	"server_add_retry":    10 * time.Second,
 }
 
-type HaproxyManager struct {
-	client                           runtime_api.Runtime
-	add_server_attributes_string     string
-	add_server_ssl_attributes_string string
-	socket_addr                      string
-	manage_global_server_state_file  bool
-	global_server_state_file_path    string
+const serverProtocolTagKey = "server_protocol"
+
+type desiredHaproxyHost struct {
+	Host
+	ServerProtocol string
 }
 
-func NewHaproxyManager(ctx context.Context, haproxySocketAddr string, disableLargeBackendCountOptimisation bool, addServerAttributesString string, addServerSSLAttributesString string, manageGlobalServerStateFile bool, globalServerStateFilePath string) (*HaproxyManager, error) {
+func resolveServerProtocolTag(appTags map[string]string, groupTags map[string]string) string {
+	if v := strings.TrimSpace(strings.ToLower(groupTags[serverProtocolTagKey])); v != "" {
+		return v
+	}
+	return strings.TrimSpace(strings.ToLower(appTags[serverProtocolTagKey]))
+}
+
+type HaproxyManager struct {
+	client                            runtime_api.Runtime
+	add_server_attributes_string      string
+	add_server_ssl_attributes_string  string
+	add_server_grpc_attributes_string string
+	socket_addr                       string
+	manage_global_server_state_file   bool
+	global_server_state_file_path     string
+}
+
+func NewHaproxyManager(ctx context.Context, haproxySocketAddr string, disableLargeBackendCountOptimisation bool, addServerAttributesString string, addServerSSLAttributesString string, addServerGRPCAttributesString string, manageGlobalServerStateFile bool, globalServerStateFilePath string) (*HaproxyManager, error) {
 	logger.WithField("haproxy_socket", haproxySocketAddr).Debug("Preparing to connect to HAProxy runtime API")
 
 	if haproxySocketAddr == "" {
@@ -67,12 +82,13 @@ func NewHaproxyManager(ctx context.Context, haproxySocketAddr string, disableLar
 
 	logger.Info("Successfully connected to HAProxy runtime API")
 	return &HaproxyManager{
-		client:                           runtimeClient,
-		add_server_attributes_string:     addServerAttributesString,
-		add_server_ssl_attributes_string: addServerSSLAttributesString,
-		socket_addr:                      haproxySocketAddr,
-		manage_global_server_state_file:  manageGlobalServerStateFile,
-		global_server_state_file_path:    globalServerStateFilePath,
+		client:                            runtimeClient,
+		add_server_attributes_string:      addServerAttributesString,
+		add_server_ssl_attributes_string:  addServerSSLAttributesString,
+		add_server_grpc_attributes_string: addServerGRPCAttributesString,
+		socket_addr:                       haproxySocketAddr,
+		manage_global_server_state_file:   manageGlobalServerStateFile,
+		global_server_state_file_path:     globalServerStateFilePath,
 	}, nil
 }
 
@@ -85,7 +101,7 @@ func (manager *HaproxyManager) ReconcileAllBackends(data *RenderingData, disable
 	}()
 
 	// Aggregate all desired hosts for each unique backend from our configuration. We don't want to make excess API calls
-	backendsToReconcile := make(map[string][]Host)
+	backendsToReconcile := make(map[string][]desiredHaproxyHost)
 	for _, app := range data.Apps {
 		if app.Vhost == "" {
 			continue
@@ -106,7 +122,13 @@ func (manager *HaproxyManager) ReconcileAllBackends(data *RenderingData, disable
 
 			backendName := GlobalProxyManager.GenerateStableBackendName(app, groupName)
 			if backendName != "" {
-				backendsToReconcile[backendName] = append(backendsToReconcile[backendName], groupData.Hosts...)
+				serverProtocol := resolveServerProtocolTag(app.Tags, groupData.Tags)
+				for _, host := range groupData.Hosts {
+					backendsToReconcile[backendName] = append(backendsToReconcile[backendName], desiredHaproxyHost{
+						Host:           host,
+						ServerProtocol: serverProtocol,
+					})
+				}
 			}
 
 		}
@@ -243,7 +265,7 @@ func (manager *HaproxyManager) ReconcileAllBackends(data *RenderingData, disable
 	return nil
 }
 
-func (manager *HaproxyManager) reconcileBackend(backend string, desiredHosts []Host, currentServers []*runtime_models.RuntimeServer) error {
+func (manager *HaproxyManager) reconcileBackend(backend string, desiredHosts []desiredHaproxyHost, currentServers []*runtime_models.RuntimeServer) error {
 	var errs []string
 	logger.WithField("backend", backend).Debug("Reconciling HAProxy backend")
 
@@ -272,7 +294,7 @@ func (manager *HaproxyManager) reconcileBackend(backend string, desiredHosts []H
 	return nil
 }
 
-func (manager *HaproxyManager) areServerMapsIdentical(desiredMap map[string]Host, currentMap map[string]runtime_models.RuntimeServer) bool {
+func (manager *HaproxyManager) areServerMapsIdentical(desiredMap map[string]desiredHaproxyHost, currentMap map[string]runtime_models.RuntimeServer) bool {
 	if len(desiredMap) != len(currentMap) {
 		return false
 	}
@@ -281,7 +303,7 @@ func (manager *HaproxyManager) areServerMapsIdentical(desiredMap map[string]Host
 		if !exists {
 			return false
 		}
-		match, _, _ := manager.compareServerConfigs(desiredHost, currentServer)
+		match, _, _ := manager.compareServerConfigs(desiredHost.Host, currentServer)
 		if !match {
 			return false
 		}
@@ -312,11 +334,12 @@ func (manager *HaproxyManager) updateHostWithIP(host Host) Host {
 	return host
 }
 
-func (manager *HaproxyManager) buildDesiredServerMap(desiredHosts []Host) map[string]Host {
-	serverMap := make(map[string]Host)
+func (manager *HaproxyManager) buildDesiredServerMap(desiredHosts []desiredHaproxyHost) map[string]desiredHaproxyHost {
+	serverMap := make(map[string]desiredHaproxyHost)
 	for _, host := range desiredHosts {
-		serverName := GlobalProxyManager.GenerateStableServerName(host)
-		serverMap[serverName] = manager.updateHostWithIP(host)
+		serverName := GlobalProxyManager.GenerateStableServerName(host.Host)
+		host.Host = manager.updateHostWithIP(host.Host)
+		serverMap[serverName] = host
 	}
 	return serverMap
 }
@@ -329,7 +352,7 @@ func (manager *HaproxyManager) buildCurrentServerMap(currentServers []*runtime_m
 	return serverMap
 }
 
-func (manager *HaproxyManager) removeStaleServers(backend string, currentServers []*runtime_models.RuntimeServer, desiredServerMap map[string]Host) error {
+func (manager *HaproxyManager) removeStaleServers(backend string, currentServers []*runtime_models.RuntimeServer, desiredServerMap map[string]desiredHaproxyHost) error {
 	var errs []string
 	for _, srv := range currentServers {
 		if _, exists := desiredServerMap[srv.Name]; !exists {
@@ -414,7 +437,7 @@ func (manager *HaproxyManager) removeStaleServers(backend string, currentServers
 	return nil
 }
 
-func (manager *HaproxyManager) addOrUpdateServers(backend string, desiredServerMap map[string]Host, currentServerMap map[string]runtime_models.RuntimeServer) error {
+func (manager *HaproxyManager) addOrUpdateServers(backend string, desiredServerMap map[string]desiredHaproxyHost, currentServerMap map[string]runtime_models.RuntimeServer) error {
 	var errs []string
 	for serverName, host := range desiredServerMap {
 		if _, exists := currentServerMap[serverName]; !exists {
@@ -424,7 +447,7 @@ func (manager *HaproxyManager) addOrUpdateServers(backend string, desiredServerM
 			}
 		} else {
 			logger.WithFields(logrus.Fields{"backend": backend, "server": serverName, "host": host, "desired": desiredServerMap[serverName], "current": currentServerMap[serverName]}).Debug("Updating existing server")
-			if err := manager.updateExistingServer(backend, serverName, host, currentServerMap[serverName]); err != nil {
+			if err := manager.updateExistingServer(backend, serverName, host.Host, currentServerMap[serverName]); err != nil {
 				errs = append(errs, fmt.Sprintf("update %s: %v", serverName, err))
 			}
 		}
@@ -435,10 +458,35 @@ func (manager *HaproxyManager) addOrUpdateServers(backend string, desiredServerM
 	return nil
 }
 
+func (manager *HaproxyManager) buildAddServerAttributes(portType string, serverProtocol string) string {
+	var parts []string
+	if attr := strings.TrimSpace(manager.add_server_attributes_string); attr != "" {
+		parts = append(parts, attr)
+	}
+	if portType == "https" {
+		if sslAttr := strings.TrimSpace(manager.add_server_ssl_attributes_string); sslAttr != "" {
+			parts = append(parts, sslAttr)
+		}
+	}
+	if serverProtocol == "grpc" {
+		if grpcAttr := strings.TrimSpace(manager.add_server_grpc_attributes_string); grpcAttr != "" {
+			parts = append(parts, grpcAttr)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatAddServerParams(serverEndpoint string, attributes string) string {
+	if attributes == "" {
+		return serverEndpoint
+	}
+	return fmt.Sprintf("%s %s", serverEndpoint, attributes)
+}
+
 // settings from default-server statement in config are not applied when adding server via runtime api
 // all default-server params should be added explictly here
 // only use IP while adding server, not fqdn. HAProxy resolves the hostname only at startup/reload and dynamic servers don't support fqdn resolution
-func (manager *HaproxyManager) addNewServer(backend, serverName string, host Host, currentServer runtime_models.RuntimeServer) error {
+func (manager *HaproxyManager) addNewServer(backend, serverName string, host desiredHaproxyHost, currentServer runtime_models.RuntimeServer) error {
 	logger.WithFields(logrus.Fields{"backend": backend, "server": serverName, "host": host}).Info("Adding fresh server")
 	// Ensure you resolve desired hostname to IP for HAProxy server addition. Done while building desiredServerMap
 	if host.PortType != "http" && host.PortType != "https" {
@@ -446,23 +494,31 @@ func (manager *HaproxyManager) addNewServer(backend, serverName string, host Hos
 		return nil
 	}
 
-	attributes_string := manager.add_server_attributes_string
-	logger.WithFields(logrus.Fields{"attributes": attributes_string, "backend": backend, "server": serverName}).Debug("Adding attributes to server")
+	attributes_string := manager.buildAddServerAttributes(host.PortType, host.ServerProtocol)
+	logger.WithFields(logrus.Fields{
+		"attributes":      attributes_string,
+		"port_type":       host.PortType,
+		"server_protocol": host.ServerProtocol,
+		"backend":         backend,
+		"server":          serverName,
+	}).Debug("Adding attributes to server")
 
 	if host.PortType == "https" {
 		logger.WithFields(logrus.Fields{"backend": backend, "server": serverName}).Debug("HTTPS port type detected. HAProxy runtime API does not support adding SSL parameters via runtime. Ensure SSL settings like ciphers are configured in the static config.")
-		attributes_string = fmt.Sprintf("%s %s", attributes_string, manager.add_server_ssl_attributes_string)
 		logger.WithFields(logrus.Fields{"attributes": attributes_string, "backend": backend, "server": serverName}).Info("Adding SSL attributes to server")
-
+	}
+	if host.ServerProtocol == "grpc" {
+		logger.WithFields(logrus.Fields{"attributes": attributes_string, "backend": backend, "server": serverName}).Info("Adding gRPC protocol attributes to server")
 	}
 
-	serverEndpoint := formatRuntimeServerEndpoint(host.Host, host.Port)
+	serverEndpoint := formatRuntimeServerEndpoint(host.Host.Host, host.Port)
+	addServerParams := formatAddServerParams(serverEndpoint, attributes_string)
 
-	if err := manager.client.AddServer(backend, serverName, fmt.Sprintf("%s %s", serverEndpoint, attributes_string)); err != nil {
+	if err := manager.client.AddServer(backend, serverName, addServerParams); err != nil {
 		srvr, runErr := manager.client.GetServerState(backend, serverName)
 		if runErr == nil {
 			logger.WithFields(logrus.Fields{"backend": backend, "server": serverName, "srvr": srvr}).Info("Server already exists after failed add attempt. Proceeding to update existing server.")
-			return manager.updateExistingServer(backend, serverName, host, currentServer)
+			return manager.updateExistingServer(backend, serverName, host.Host, currentServer)
 		} else {
 			//wait for backend to exist in case of recent reload
 			ctx, cancel := context.WithTimeout(context.Background(), apiOpContextTimeoutDurations["server_add_retry"])
@@ -474,7 +530,7 @@ func (manager *HaproxyManager) addNewServer(backend, serverName string, host Hos
 				logger.WithFields(logrus.Fields{"backend": backend, "server": serverName}).Error("Context timeout waiting to retry add server")
 				break waitAddGroup
 			case <-time.After(apiOpSleepDurations["server_add_retry"]):
-				err = manager.client.AddServer(backend, serverName, fmt.Sprintf("%s %s", serverEndpoint, attributes_string))
+				err = manager.client.AddServer(backend, serverName, addServerParams)
 				time.Sleep(apiOpSleepDurations["server_add_settle"])
 				srvr, runErr = manager.client.GetServerState(backend, serverName)
 				if err == nil {

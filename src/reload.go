@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -33,13 +34,15 @@ type RenderingData struct {
 	HaproxySocketAddr                     string                            `json:"-" toml:"haproxy_socket_addr"`
 	HaproxyAddServerAttributesString      string                            `json:"-" toml:"haproxy_add_server_attributes_string"`
 	HaproxyAddServerSSLAttributesString   string                            `json:"-" toml:"haproxy_add_server_ssl_attributes_string"`
+	HaproxyAddServerGRPCAttributesString  string                            `json:"-" toml:"haproxy_add_server_grpc_attributes_string"`
 	HaproxyServerNamePrefix               string                            `json:"-" toml:"haproxy_server_name_prefix"`
 	HaproxyServerNameHostPortSeparator    string                            `json:"-" toml:"haproxy_server_name_host_port_delimiter"`
 	HaproxyBackendNameSeparator           string                            `json:"-" toml:"haproxy_backend_name_separator"`
 	HaproxyBackendIncludeRoutingTagSuffix bool                              `json:"-" toml:"haproxy_backend_include_routing_tag_suffix"`
 	Namespaces                            map[string]NamespaceRenderingData `json:"namespaces"`
 	Apps                                  map[string]App
-	currentBackendNames                   map[string]bool `json:"-"`
+	currentBackendNames                   map[string]bool   `json:"-"`
+	currentBackendProtocols               map[string]string `json:"-"`
 }
 
 var tmplCache *template.Template
@@ -104,18 +107,22 @@ func reload() error {
 			vhosts := db.ReadAllKnownVhosts()
 			lastKnownVhosts := db.ReadLastKnownVhosts()
 
-			// Generate a set of current backend names to detect changes.
+			// Generate a set of current backend names and server protocols to detect changes.
 			currentBackendNames := data.currentBackendNames
 			lastKnownBackendNames := db.ReadLastKnownBackends()
+			currentBackendProtocols := data.currentBackendProtocols
+			lastKnownBackendProtocols := db.ReadLastKnownBackendProtocols()
 
-			// A reload is needed if vhosts have changed OR if the set of backend names has changed.
-			// A change in backend names implies a new routingTagValue has been introduced,
-			// requiring a new backend block in the config.
-			if !reflect.DeepEqual(vhosts, lastKnownVhosts) || !reflect.DeepEqual(currentBackendNames, lastKnownBackendNames) {
+			// A reload is needed if vhosts have changed, if the set of backend names has changed
+			// (implying a new routingTagValue), or if a backend's server_protocol tag has changed
+			// (HAProxy runtime API cannot mutate server proto/alpn in place).
+			if !reflect.DeepEqual(vhosts, lastKnownVhosts) || !reflect.DeepEqual(currentBackendNames, lastKnownBackendNames) || !maps.Equal(currentBackendProtocols, lastKnownBackendProtocols) {
 				if !reflect.DeepEqual(vhosts, lastKnownVhosts) {
 					logger.Info("Vhost changes detected. Need to reload config")
-				} else {
+				} else if !reflect.DeepEqual(currentBackendNames, lastKnownBackendNames) {
 					logger.Info("Routing tag changes detected, resulting in new backend names. Need to reload config")
+				} else {
+					logger.Info("Backend server_protocol tag changes detected. Need to reload config")
 				}
 
 				err = updateAndReloadConfig(&data)
@@ -208,6 +215,9 @@ func updateAndReloadConfig(data *RenderingData) error {
 		if err := db.UpdateLastKnownBackends(data.currentBackendNames); err != nil {
 			logger.WithError(err).Warn("Failed to persist last known backends after successful reload")
 		}
+		if err := db.UpdateLastKnownBackendProtocols(data.currentBackendProtocols); err != nil {
+			logger.WithError(err).Warn("Failed to persist last known backend protocols after successful reload")
+		}
 		//sleep some time for the reload to stabilize
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -228,12 +238,14 @@ func createRenderingData(data *RenderingData) {
 	data.HaproxySocketAddr = staticData.HaproxySocketAddr
 	data.HaproxyAddServerAttributesString = staticData.HaproxyAddServerAttributesString
 	data.HaproxyAddServerSSLAttributesString = staticData.HaproxyAddServerSSLAttributesString
+	data.HaproxyAddServerGRPCAttributesString = staticData.HaproxyAddServerGRPCAttributesString
 	data.HaproxyServerNamePrefix = staticData.HaproxyServerNamePrefix
 	data.HaproxyServerNameHostPortSeparator = staticData.HaproxyServerNameHostPortSeparator
 	data.HaproxyBackendNameSeparator = staticData.HaproxyBackendNameSeparator
 	data.HaproxyBackendIncludeRoutingTagSuffix = staticData.HaproxyBackendIncludeRoutingTagSuffix
 	data.Namespaces = make(map[string]NamespaceRenderingData)
 	data.currentBackendNames = make(map[string]bool)
+	data.currentBackendProtocols = make(map[string]string)
 
 	allApps := make(map[string]App)
 
@@ -303,6 +315,9 @@ func createRenderingData(data *RenderingData) {
 				backendName := GlobalProxyManager.GenerateStableBackendName(app, groupName)
 				if backendName != "" {
 					data.currentBackendNames[backendName] = true
+					if serverProto := resolveServerProtocolTag(app.Tags, groupData.Tags); serverProto != "" {
+						data.currentBackendProtocols[backendName] = serverProto
+					}
 				}
 			}
 		}

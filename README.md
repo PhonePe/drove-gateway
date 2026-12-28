@@ -133,6 +133,7 @@ The complete behavior of Nixy is governed by `nixy.toml`. Below is the complete 
 | `haproxy_backend_include_routing_tag_suffix`| boolean| `true` | When true, appends the routing tag as a suffix to the generated backend name to ensure namespace separation. |
 | `haproxy_add_server_attributes_string` | string | `...` | Custom runtime proxy string arguments pushed to dynamically instantiated HAProxy servers (since default-server statements are ignored by the runtime API). e.g., `on-marked-down shutdown-sessions`. |
 | `haproxy_add_server_ssl_attributes_string`| string | `""` | Specifically tailored runtime proxy arguments used when a dynamically added server has an `https` port type (e.g., `ssl verify required ca-file ca-certificates.crt`). HAProxy runtime doesn't fully support adding all SSL parameters via runtime so ensure base ciphers are statically defined in your globals section. |
+| `haproxy_add_server_grpc_attributes_string`| string | `"proto h2"` | Runtime proxy arguments appended when an app/host group sets the `server_protocol = "grpc"` tag (e.g., `proto h2`). Combined with `haproxy_add_server_ssl_attributes_string` when `PortType` is `https`, or without SSL when `PortType` is `http` (`h2c`). |
 | `haproxy_manage_global_server_state_file` | boolean | `false` | When true, drove-gateway writes HAProxy's `show servers state` output to the state file after every successful reconcile, and (via `nixy -sync-haproxy-state-config`) pre-populates the `#DROVE-SERVERS-BEGIN`/`#DROVE-SERVERS-END` blocks in `haproxy.cfg` before HAProxy (re)starts so `load-server-state-from-file` can restore dynamically added servers. Mainly useful with `haproxy_reload_disabled = true`. |
 | `haproxy_global_server_state_file_path` | string | `""` | Path to HAProxy's global server state file (e.g. `/var/lib/haproxy/server_state`). Required when `haproxy_manage_global_server_state_file` is enabled. Must match the `server-state-file` directive in `haproxy.cfg`. |
 
@@ -293,7 +294,7 @@ The template evaluates against a central struct containing:
 * **Proxy Specific Parameters**:
     * Global: `.Xproxy`, `.ProxyPlatform` and Template delimiters (`.LeftDelimiter`, `.RightDelimiter`).
     * NGINX Overrides: `.NginxMaxFailsUpstream`, `.NginxFailTimeoutUpstream`, `.NginxSlowStartUpstream`.
-    * HAProxy Overrides: `.HaproxySocketAddr`,`.HaproxyServerNamePrefix`, `.HaproxyBackendNameSeparator`, `.HaproxyServerNameHostPortSeparator`, `.HaproxyAddServerAttributesString`, and `.HaproxyAddServerSSLAttributesString`.
+    * HAProxy Overrides: `.HaproxySocketAddr`,`.HaproxyServerNamePrefix`, `.HaproxyBackendNameSeparator`, `.HaproxyServerNameHostPortSeparator`, `.HaproxyAddServerAttributesString`, `.HaproxyAddServerSSLAttributesString`, and `.HaproxyAddServerGRPCAttributesString`.
     
     > **Best Practice**: It is highly recommended to inject these NGINX and HAProxy override variables natively within your proxy templates instead of hardcoding upstream parameter values directly. Using these template variables ensures perfect consistency between the behavior of upstreams dynamically configured via runtime APIs on the fly and the static upstreams written whenever a full daemon configuration reload takes place.
 

@@ -43,6 +43,7 @@ type StaticConfig struct {
 	HaproxySocketAddr                     string `json:"-" toml:"haproxy_socket_addr"`
 	HaproxyAddServerAttributesString      string `json:"-" toml:"haproxy_add_server_attributes_string"`
 	HaproxyAddServerSSLAttributesString   string `json:"-" toml:"haproxy_add_server_ssl_attributes_string"`
+	HaproxyAddServerGRPCAttributesString  string `json:"-" toml:"haproxy_add_server_grpc_attributes_string"`
 	HaproxyServerNamePrefix               string `json:"-" toml:"haproxy_server_name_prefix"`
 	HaproxyServerNameHostPortSeparator    string `json:"-" toml:"haproxy_server_name_host_port_delimiter"`
 	HaproxyBackendNameSeparator           string `json:"-" toml:"haproxy_backend_name_separator"`
@@ -55,7 +56,8 @@ type DataManager struct {
 	namespaces                     map[string]NamespaceData // Map of namespaces to NamespaceData
 	LastKnownVhosts                Vhosts
 	LastKnownBackends              map[string]bool
-	LastReloadTimestamp            time.Time // Timestamp of creation or modification
+	LastKnownBackendProtocols      map[string]string `json:",omitempty"`
+	LastReloadTimestamp            time.Time         // Timestamp of creation or modification
 	LastUpstreamAPIUpdateTimestamp time.Time
 	StaticData                     StaticConfig
 }
@@ -66,13 +68,14 @@ type DataManagerSnapshot struct {
 	Namespaces                     map[string]NamespaceData `json:"namespaces"`
 	LastKnownVhosts                Vhosts                   `json:"last_known_vhosts"`
 	LastKnownBackends              map[string]bool          `json:"last_known_backends"`
+	LastKnownBackendProtocols      map[string]string        `json:"last_known_backend_protocols,omitempty"`
 	LastReloadTimestamp            time.Time                `json:"last_reload_timestamp"`
 	LastUpstreamAPIUpdateTimestamp time.Time                `json:"last_upstream_api_update_timestamp"`
 }
 
 // NewDataManager creates a new instance of DataManager
 func NewDataManager(inXproxy string, inProxyPlatform string, inLeftDelimiter string, inRightDelimiter string,
-	inNginxMaxFailsUpstream int, inNginxFailTimeoutUpstream string, inNginxSlowStartUpstream string, inHaproxySocketAddr string, inHaproxyAddServerAttributesString string, inHaproxyAddServerSSLAttributesString string,
+	inNginxMaxFailsUpstream int, inNginxFailTimeoutUpstream string, inNginxSlowStartUpstream string, inHaproxySocketAddr string, inHaproxyAddServerAttributesString string, inHaproxyAddServerSSLAttributesString string, inHaproxyAddServerGRPCAttributesString string,
 	inHaproxyServerNamePrefix string, inHaproxyServerNameHostPortSeparator string, inHaproxyBackendNameSeparator string, inHaproxyBackendIncludeRoutingTagSuffix bool) *DataManager {
 	emptyLastKnownVhosts := Vhosts{}
 	emptyLastKnownVhosts.Vhosts = make(map[string]bool)
@@ -80,11 +83,12 @@ func NewDataManager(inXproxy string, inProxyPlatform string, inLeftDelimiter str
 		namespaces: make(map[string]NamespaceData),
 		StaticData: StaticConfig{Xproxy: inXproxy, ProxyPlatform: inProxyPlatform, LeftDelimiter: inLeftDelimiter, RightDelimiter: inRightDelimiter,
 			NginxMaxFailsUpstream: inNginxMaxFailsUpstream, NginxFailTimeoutUpstream: inNginxFailTimeoutUpstream, NginxSlowStartUpstream: inNginxSlowStartUpstream,
-			HaproxySocketAddr: inHaproxySocketAddr, HaproxyAddServerAttributesString: inHaproxyAddServerAttributesString, HaproxyAddServerSSLAttributesString: inHaproxyAddServerSSLAttributesString,
+			HaproxySocketAddr: inHaproxySocketAddr, HaproxyAddServerAttributesString: inHaproxyAddServerAttributesString, HaproxyAddServerSSLAttributesString: inHaproxyAddServerSSLAttributesString, HaproxyAddServerGRPCAttributesString: inHaproxyAddServerGRPCAttributesString,
 			HaproxyServerNamePrefix: inHaproxyServerNamePrefix, HaproxyServerNameHostPortSeparator: inHaproxyServerNameHostPortSeparator,
 			HaproxyBackendNameSeparator: inHaproxyBackendNameSeparator, HaproxyBackendIncludeRoutingTagSuffix: inHaproxyBackendIncludeRoutingTagSuffix},
 		LastKnownVhosts:                emptyLastKnownVhosts,
 		LastKnownBackends:              make(map[string]bool),
+		LastKnownBackendProtocols:      make(map[string]string),
 		LastReloadTimestamp:            time.Time{},
 		LastUpstreamAPIUpdateTimestamp: time.Time{},
 	}
@@ -482,6 +486,33 @@ func (dm *DataManager) UpdateLastKnownBackends(inLastKnownBackends map[string]bo
 	return nil
 }
 
+func (dm *DataManager) ReadLastKnownBackendProtocols() map[string]string {
+	dm.mu.RLock()
+	defer dm.mu.RUnlock()
+	operation := "ReadLastKnownBackendProtocols"
+
+	logger.WithFields(logrus.Fields{
+		"operation":                 operation,
+		"LastKnownBackendProtocols": dm.LastKnownBackendProtocols,
+	}).Trace("ReadLastKnownBackendProtocols successfully")
+
+	return cloneBackendProtocols(dm.LastKnownBackendProtocols)
+}
+
+func (dm *DataManager) UpdateLastKnownBackendProtocols(inLastKnownBackendProtocols map[string]string) error {
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+	operation := "UpdateLastKnownBackendProtocols"
+
+	dm.LastKnownBackendProtocols = cloneBackendProtocols(inLastKnownBackendProtocols)
+
+	logger.WithFields(logrus.Fields{
+		"operation":                 operation,
+		"LastKnownBackendProtocols": dm.LastKnownBackendProtocols,
+	}).Trace("UpdateLastKnownBackendProtocols finished successfully")
+	return nil
+}
+
 func (dm *DataManager) ReadAllNamespace() map[string]NamespaceData {
 	dm.mu.RLock()         // Read lock to allow multiple concurrent reads
 	defer dm.mu.RUnlock() // Ensure the lock is always released
@@ -518,6 +549,7 @@ func (dm *DataManager) ExportSnapshot() DataManagerSnapshot {
 		Namespaces:                     cloneNamespaces(dm.namespaces),
 		LastKnownVhosts:                cloneVhosts(dm.LastKnownVhosts),
 		LastKnownBackends:              cloneBackends(dm.LastKnownBackends),
+		LastKnownBackendProtocols:      cloneBackendProtocols(dm.LastKnownBackendProtocols),
 		LastReloadTimestamp:            dm.LastReloadTimestamp,
 		LastUpstreamAPIUpdateTimestamp: dm.LastUpstreamAPIUpdateTimestamp,
 	}
@@ -559,6 +591,7 @@ func (dm *DataManager) ImportSnapshotForNamespaces(snapshot DataManagerSnapshot,
 	if namespaces == nil {
 		dm.LastKnownVhosts = cloneVhosts(snapshot.LastKnownVhosts)
 		dm.LastKnownBackends = cloneBackends(snapshot.LastKnownBackends)
+		dm.LastKnownBackendProtocols = cloneBackendProtocols(snapshot.LastKnownBackendProtocols)
 		dm.LastReloadTimestamp = snapshot.LastReloadTimestamp
 		dm.LastUpstreamAPIUpdateTimestamp = snapshot.LastUpstreamAPIUpdateTimestamp
 	}
@@ -569,6 +602,13 @@ func (dm *DataManager) ImportSnapshotForNamespaces(snapshot DataManagerSnapshot,
 
 func cloneBackends(backends map[string]bool) map[string]bool {
 	return maps.Clone(backends)
+}
+
+func cloneBackendProtocols(protocols map[string]string) map[string]string {
+	if protocols == nil {
+		return make(map[string]string)
+	}
+	return maps.Clone(protocols)
 }
 
 func cloneVhosts(source Vhosts) Vhosts {

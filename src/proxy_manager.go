@@ -222,10 +222,11 @@ func setupGlobalProxyManager() ProxyManager {
 		if len(config.HaproxySocketAddr) > 0 {
 			logger.Debug("Platform: " + config.ProxyPlatform + " Socket addr: " + config.HaproxySocketAddr +
 				" Runtime API add server default-server attributes:" + config.HaproxyAddServerAttributesString +
-				" Runtime API add server ssl attributes:" + config.HaproxyAddServerSSLAttributesString)
+				" Runtime API add server ssl attributes:" + config.HaproxyAddServerSSLAttributesString +
+				" Runtime API add server grpc attributes:" + config.HaproxyAddServerGRPCAttributesString)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(config.apiTimeout)*time.Second)
 			defer cancel()
-			mgr, err := NewHaproxyManager(ctx, config.HaproxySocketAddr, config.HaproxyDisableLargeBackendCountOptimisation, config.HaproxyAddServerAttributesString, config.HaproxyAddServerSSLAttributesString, config.HaproxyManageGlobalServerStateFile, config.HaproxyGlobalServerStateFilePath)
+			mgr, err := NewHaproxyManager(ctx, config.HaproxySocketAddr, config.HaproxyDisableLargeBackendCountOptimisation, config.HaproxyAddServerAttributesString, config.HaproxyAddServerSSLAttributesString, config.HaproxyAddServerGRPCAttributesString, config.HaproxyManageGlobalServerStateFile, config.HaproxyGlobalServerStateFilePath)
 			if err != nil {
 				logger.WithFields(logrus.Fields{
 					"error": err.Error(),

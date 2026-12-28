@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -658,14 +659,22 @@ func syncAppsAndVhosts(droveConfig DroveConfig, jsonapps *DroveApps, vhosts *Vho
 				}
 
 				var hostGroup = HostGroup{}
-				hostGroup.Tags = app.Tags
+				hostGroup.Tags = maps.Clone(app.Tags)
 				hostGroup.Hosts = newapp.Hosts
 
-				newapp.Tags = app.Tags
+				newapp.Tags = maps.Clone(app.Tags)
 				if existingApp, ok := apps[app.Vhost]; ok {
 					newapp.Groups = existingApp.Groups
 					if existingGroup, ok := newapp.Groups[groupName]; ok {
 						existingGroup.Hosts = append(newapp.Hosts, existingGroup.Hosts...)
+						if len(app.Tags) > 0 {
+							if existingGroup.Tags == nil {
+								existingGroup.Tags = make(map[string]string)
+							}
+							for tn, tv := range app.Tags {
+								existingGroup.Tags[tn] = tv
+							}
+						}
 						newapp.Groups[groupName] = existingGroup
 					} else {
 						newapp.Groups[groupName] = hostGroup
