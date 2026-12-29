@@ -64,11 +64,12 @@ backend {{$app.Vhost}}
   balance roundrobin
   http-request replace-header Host .* {{$app.Vhost}}
 
+  {{- $isGrpc := eq (serverprotocol $app.Tags nil) "grpc"}}
   {{- range $app.Hosts}}
   {{- if eq .PortType "https"}}
-  server {{ $.HaproxyServerNamePrefix }}{{ $.HaproxyServerNameHostPortSeparator }}{{ .Host }}_{{ .Port }} {{ hostport .Host .Port }} {{$.HaproxyAddServerAttributesString}} {{$.HaproxyAddServerSSLAttributesString}}
+  server {{ $.HaproxyServerNamePrefix }}{{ $.HaproxyServerNameHostPortSeparator }}{{ .Host }}_{{ .Port }} {{ hostport .Host .Port }} {{$.HaproxyAddServerAttributesString}} {{$.HaproxyAddServerSSLAttributesString}}{{if $isGrpc}} {{$.HaproxyAddServerGRPCAttributesString}}{{end}}
   {{- else if eq .PortType "http"}}
-  server {{ $.HaproxyServerNamePrefix }}{{ $.HaproxyServerNameHostPortSeparator }}{{ .Host }}_{{ .Port }} {{ hostport .Host .Port }} {{$.HaproxyAddServerAttributesString}}
+  server {{ $.HaproxyServerNamePrefix }}{{ $.HaproxyServerNameHostPortSeparator }}{{ .Host }}_{{ .Port }} {{ hostport .Host .Port }} {{$.HaproxyAddServerAttributesString}}{{if $isGrpc}} {{$.HaproxyAddServerGRPCAttributesString}}{{end}}
   {{- else if eq .PortType "tcp"}}
   #skipped plain tcp upstream server_{{ .Host }}_{{ .Port }}
   {{- else if eq .PortType "udp"}}

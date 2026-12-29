@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -612,6 +613,15 @@ func matchingVhost(vHost string, realms []string) bool {
 	return false
 }
 
+// The last application in the Drove response wins for each tag it supplies.
+func mergeAppTags(existing, incoming map[string]string) map[string]string {
+	if existing == nil {
+		return maps.Clone(incoming)
+	}
+	maps.Copy(existing, incoming)
+	return existing
+}
+
 // vhosts should be case insensitive as per standards. altough nginx is case insensitive, some other proxies like haproxy are not as they expect upstreams to handle it.
 // Also ensure routing tag values are grouped case insensitively.
 func syncAppsAndVhosts(droveConfig DroveConfig, jsonapps *DroveApps, vhosts *Vhosts) bool {
@@ -657,30 +667,17 @@ func syncAppsAndVhosts(droveConfig DroveConfig, jsonapps *DroveApps, vhosts *Vho
 					}
 				}
 
-				var hostGroup = HostGroup{}
-				hostGroup.Tags = app.Tags
-				hostGroup.Hosts = newapp.Hosts
-
-				newapp.Tags = app.Tags
-				if existingApp, ok := apps[app.Vhost]; ok {
-					newapp.Groups = existingApp.Groups
-					if existingGroup, ok := newapp.Groups[groupName]; ok {
-						existingGroup.Hosts = append(newapp.Hosts, existingGroup.Hosts...)
-						newapp.Groups[groupName] = existingGroup
-					} else {
-						newapp.Groups[groupName] = hostGroup
-					}
-					newapp.Hosts = append(newapp.Hosts, existingApp.Hosts...)
-					if newapp.Tags == nil {
-						newapp.Tags = make(map[string]string)
-					}
-					for tn, tv := range existingApp.Tags {
-						newapp.Tags[tn] = tv
-					}
-				} else {
+				existingApp := apps[app.Vhost]
+				newapp.Groups = existingApp.Groups
+				if newapp.Groups == nil {
 					newapp.Groups = make(map[string]HostGroup)
-					newapp.Groups[groupName] = hostGroup
 				}
+				group := newapp.Groups[groupName]
+				group.Tags = mergeAppTags(group.Tags, app.Tags)
+				group.Hosts = append(slices.Clip(newapp.Hosts), group.Hosts...)
+				newapp.Groups[groupName] = group
+				newapp.Tags = mergeAppTags(existingApp.Tags, app.Tags)
+				newapp.Hosts = append(newapp.Hosts, existingApp.Hosts...)
 				apps[app.Vhost] = newapp
 			} else {
 				hostsIgnoredByRealm = append(hostsIgnoredByRealm, app.Vhost)

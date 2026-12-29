@@ -99,6 +99,7 @@ type Config struct {
 	HaproxyBackendNameSeparator                 string           `json:"-" toml:"haproxy_backend_name_separator"`
 	HaproxyAddServerAttributesString            string           `json:"-" toml:"haproxy_add_server_attributes_string"`
 	HaproxyAddServerSSLAttributesString         string           `json:"-" toml:"haproxy_add_server_ssl_attributes_string"`
+	HaproxyAddServerGRPCAttributesString        string           `json:"-" toml:"haproxy_add_server_grpc_attributes_string"`
 	HaproxyManageGlobalServerStateFile          bool             `json:"-" toml:"haproxy_manage_global_server_state_file"`
 	HaproxyGlobalServerStateFilePath            string           `json:"-" toml:"haproxy_global_server_state_file_path"`
 	LeftDelimiter                               string           `json:"-" toml:"left_delimiter"`
@@ -218,7 +219,7 @@ func setloglevel() {
 func setupDataManager() {
 	db = *NewDataManager(config.Xproxy, config.ProxyPlatform, config.LeftDelimiter, config.RightDelimiter,
 		config.NginxMaxFailsUpstream, config.NginxFailTimeoutUpstream, config.NginxSlowStartUpstream,
-		config.HaproxySocketAddr, config.HaproxyAddServerAttributesString, config.HaproxyAddServerSSLAttributesString, config.HaproxyServerNamePrefix, config.HaproxyServerNameHostPortSeparator, config.HaproxyBackendNameSeparator, config.HaproxyBackendIncludeRoutingTagSuffix)
+		config.HaproxySocketAddr, config.HaproxyAddServerAttributesString, config.HaproxyAddServerSSLAttributesString, config.HaproxyAddServerGRPCAttributesString, config.HaproxyServerNamePrefix, config.HaproxyServerNameHostPortSeparator, config.HaproxyBackendNameSeparator, config.HaproxyBackendIncludeRoutingTagSuffix)
 	for _, nsConfig := range config.DroveNamespaces {
 		if err := db.CreateNamespace(nsConfig.Name, nsConfig.Drove, nsConfig.User, nsConfig.Pass,
 			nsConfig.AccessToken, nsConfig.Realm, nsConfig.RealmSuffix, nsConfig.RoutingTag, nsConfig.LeaderVHost); err != nil {
@@ -421,6 +422,9 @@ func setupDefaultConfig() {
 		if config.HaproxyAddServerSSLAttributesString == "" {
 			config.HaproxyAddServerSSLAttributesString = "ssl verify none"
 			//E.g ssl verify required ca-file ca-certificates.crt
+		}
+		if config.HaproxyAddServerGRPCAttributesString == "" {
+			config.HaproxyAddServerGRPCAttributesString = "proto h2"
 		}
 	default:
 		logger.WithField("platform", config.ProxyPlatform).Warn("unknown proxy platform")
