@@ -214,7 +214,7 @@ func TestReconcileAllBackendsRespectsServerProtocolTagOnRollingUpgrade(t *testin
 			vhost: {
 				ID:    vhost,
 				Vhost: vhost,
-				Tags:  map[string]string{"server_protocol": "grpc"},
+				Tags:  map[string]string{"server_protocol": "http"}, // Group overrides the app.
 				Groups: map[string]HostGroup{
 					vhost: {
 						Tags: map[string]string{"server_protocol": "grpc"},
@@ -231,7 +231,7 @@ func TestReconcileAllBackendsRespectsServerProtocolTagOnRollingUpgrade(t *testin
 				Tags:  map[string]string{"server_protocol": "grpc"},
 				Groups: map[string]HostGroup{
 					tlsVhost: {
-						Tags: map[string]string{"server_protocol": "grpc"},
+						// No group protocol: inherit gRPC from the app.
 						Hosts: []Host{
 							{Host: "127.0.0.3", Port: 50051, PortType: "https"},
 						},
@@ -355,23 +355,221 @@ func TestSyncAppsAndVhostsMergesGroupTagsAcrossRollingUpgrade(t *testing.T) {
 	// Verify createRenderingData populates currentBackendProtocols and snapshot round-trips it.
 	var data RenderingData
 	createRenderingData(&data)
-	if data.currentBackendProtocols[vhost] != "grpc" {
-		t.Fatalf("expected currentBackendProtocols[%s] == grpc, got %v", vhost, data.currentBackendProtocols)
+	// Without a routing tag the vhost is also the group name.
+	wantProtocols := map[string]string{vhost + "/" + vhost: "grpc"}
+	if !maps.Equal(data.currentBackendProtocols, wantProtocols) {
+		t.Fatalf("got protocols %v, want %v", data.currentBackendProtocols, wantProtocols)
 	}
 	if err := db.UpdateLastKnownBackendProtocols(data.currentBackendProtocols); err != nil {
 		t.Fatalf("UpdateLastKnownBackendProtocols failed: %v", err)
 	}
 	snap := db.ExportSnapshot()
-	if !maps.Equal(snap.LastKnownBackendProtocols, map[string]string{vhost: "grpc"}) {
+	if !maps.Equal(snap.LastKnownBackendProtocols, wantProtocols) {
 		t.Fatalf("unexpected snapshot LastKnownBackendProtocols: %v", snap.LastKnownBackendProtocols)
 	}
 	// Verify NGINX backward compatibility: Host.PortType stays "http" and isHTTPHostGroup remains true.
 	if !isHTTPHostGroup(app.Hosts) {
 		t.Fatalf("expected isHTTPHostGroup to remain true for HTTP hosts with server_protocol tag")
 	}
+
+	jsonapps.Apps[0].Tags["server_protocol"] = "http"
+	for _, lastProtocol := range []string{"grpc", "http"} {
+		syncAppsAndVhosts(droveCfg, jsonapps, &vhosts)
+		apps, err := db.ReadApps("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := apps[vhost]
+		want := map[string]string{"server_protocol": lastProtocol, "env": "prod"}
+		if !maps.Equal(app.Tags, want) || !maps.Equal(app.Groups[vhost].Tags, want) {
+			t.Fatalf("expected last value to win: app=%v group=%v want=%v", app.Tags, app.Groups[vhost].Tags, want)
+		}
+		jsonapps.Apps[0], jsonapps.Apps[1] = jsonapps.Apps[1], jsonapps.Apps[0]
+	}
+}
+
+func TestBackendProtocolsTrackRoutingGroupsIndependently(t *testing.T) {
+	initTestGlobals()
+	config.DroveNamespaces = []DroveNamespace{{Name: "default", RoutingTag: "env"}}
+	setupDataManager()
+
+	blue := HostGroup{Tags: map[string]string{"server_protocol": "grpc"}}
+	green := HostGroup{Tags: map[string]string{"server_protocol": "http"}}
+	render := func(groups map[string]HostGroup) map[string]string {
+		t.Helper()
+		app := App{Vhost: "payments", Groups: groups}
+		if err := db.UpdateApps("default", map[string]App{app.Vhost: app}); err != nil {
+			t.Fatal(err)
+		}
+		var data RenderingData
+		createRenderingData(&data)
+		return data.currentBackendProtocols
+	}
+
+	groups := map[string]HostGroup{"blue": blue, "green": green}
+	want := map[string]string{"payments/blue": "grpc", "payments/green": "http"}
+	for _, input := range []map[string]HostGroup{groups, {"green": green, "blue": blue}} {
+		if got := render(input); !maps.Equal(got, want) {
+			t.Fatalf("shared backend: got %v, want %v", got, want)
+		}
+	}
+
+	blue.Tags["server_protocol"] = "http"
+	want["payments/blue"] = "http"
+	if got := render(groups); !maps.Equal(got, want) {
+		t.Fatalf("protocol change: got %v, want %v", got, want)
+	}
+	delete(blue.Tags, "server_protocol")
+	delete(want, "payments/blue")
+	if got := render(groups); !maps.Equal(got, want) {
+		t.Fatalf("protocol removal: got %v, want %v", got, want)
+	}
+
+	config.HaproxyBackendIncludeRoutingTagSuffix = true
+	blue.Tags["server_protocol"] = "grpc"
+	want = map[string]string{"payments_blue/blue": "grpc", "payments_green/green": "http"}
+	if got := render(groups); !maps.Equal(got, want) {
+		t.Fatalf("separate backends: got %v, want %v", got, want)
+	}
+}
+
+func resetTestTemplateCache() {
+	tmplCacheOnce = sync.Once{}
+	tmplCache, tmplCacheErr = nil, nil
+}
+
+type protocolReloadProxy struct {
+	ProxyManager
+	reloads, reconciles int
+	reloadErr           error
+}
+
+func (p *protocolReloadProxy) CheckConfig(string) error { return nil }
+
+func (p *protocolReloadProxy) Reload() error {
+	p.reloads++
+	return p.reloadErr
+}
+
+func (p *protocolReloadProxy) Reconcile(*RenderingData) error {
+	p.reconciles++
+	return nil
+}
+
+func setupProtocolSync(t *testing.T) func(string) {
+	t.Helper()
+	initTestGlobals()
+	config.DroveNamespaces = []DroveNamespace{{Name: "default"}}
+	setupDataManager()
+	return func(protocol string) {
+		t.Helper()
+		group := HostGroup{Hosts: []Host{{Host: "127.0.0.1", Port: 8080, PortType: "http"}}}
+		if protocol != "" {
+			group.Tags = map[string]string{"server_protocol": protocol}
+		}
+		app := App{Vhost: "payments", Hosts: group.Hosts, Groups: map[string]HostGroup{"payments": group}}
+		if err := db.UpdateApps("default", map[string]App{"payments": app}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestProtocolReloadLifecycle(t *testing.T) {
+	setProtocol := setupProtocolSync(t)
+	oldPath, oldTemplate := ConfigPath, templatePath
+	t.Cleanup(func() {
+		ConfigPath, templatePath = oldPath, oldTemplate
+		resetTestTemplateCache()
+	})
+	ConfigPath = filepath.Join(t.TempDir(), "haproxy.cfg")
+	templatePath = filepath.Join("..", "examples", "haproxy.tmpl")
+	proxy := &protocolReloadProxy{ProxyManager: GlobalProxyManager}
+	GlobalProxyManager = proxy
+	for _, step := range []struct {
+		protocol string
+		fail     bool
+		reloads  int
+		applied  string
+	}{
+		{"http", false, 1, "http"},
+		{"grpc", true, 2, "http"},
+		{"grpc", false, 3, "grpc"},
+		{" GRPC ", false, 3, "grpc"},
+		{"", false, 4, ""},
+		{"", false, 4, ""},
+	} {
+		setProtocol(step.protocol)
+		proxy.reloadErr = nil
+		if step.fail {
+			proxy.reloadErr = fmt.Errorf("simulated reload failure")
+		}
+		if err := reload(); err != proxy.reloadErr {
+			t.Fatalf("step %+v: unexpected reload result: %v", step, err)
+		}
+		got := db.ReadLastKnownBackendProtocols()
+		if proxy.reloads != step.reloads || got["payments/payments"] != step.applied || (step.applied == "" && len(got) != 0) {
+			t.Fatalf("step %+v: got %d reloads, applied %v", step, proxy.reloads, got)
+		}
+	}
+	if proxy.reconciles != 5 {
+		t.Fatalf("expected reconciliation only after successful syncs, got %d", proxy.reconciles)
+	}
+}
+
+func TestNginxIgnoresProtocolChanges(t *testing.T) {
+	setProtocol := setupProtocolSync(t)
+	config.ProxyPlatform = "nginx"
+	proxy := &protocolReloadProxy{ProxyManager: &NginxProxyManager{config: &config}}
+	GlobalProxyManager = proxy
+	if err := db.UpdateLastKnownBackends(map[string]bool{"payments": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []string{"http", "grpc", ""} {
+		setProtocol(protocol)
+		var data RenderingData
+		createRenderingData(&data)
+		if len(data.currentBackendProtocols) != 0 {
+			t.Fatalf("NGINX collected protocols: %v", data.currentBackendProtocols)
+		}
+		if err := reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if proxy.reloads != 0 || proxy.reconciles != 3 {
+		t.Fatalf("got %d reloads, %d reconciles", proxy.reloads, proxy.reconciles)
+	}
+}
+
+func TestProtocolWarningWithReloadDisabled(t *testing.T) {
+	setProtocol := setupProtocolSync(t)
+	oldDisabled, oldOutput := ConfigReloadDisabled, logger.Out
+	t.Cleanup(func() {
+		ConfigReloadDisabled = oldDisabled
+		logger.SetOutput(oldOutput)
+	})
+	ConfigReloadDisabled = true
+	config.HaproxyDisableLargeBackendCountOptimisation = true
+	GlobalProxyManager = &HAProxyManager{config: &config, apiManager: &HaproxyManager{client: &fakeHaproxyRuntimeClient{}}}
+	var logs bytes.Buffer
+	logger.SetOutput(&logs)
+	for i, protocol := range []string{"", "grpc", " GRPC ", ""} {
+		logs.Reset()
+		setProtocol(protocol)
+		if err := reload(); err != nil {
+			t.Fatal(err)
+		}
+		warned := strings.Contains(logs.String(), "reload HAProxy manually")
+		if warned != (i == 1 || i == 3) {
+			t.Fatalf("unexpected warning for sync %d: %s", i, logs.String())
+		}
+		if len(db.ReadLastKnownBackendProtocols()) != 0 {
+			t.Fatal("runtime sync recorded a protocol as applied by a reload")
+		}
+	}
 }
 
 func TestHaproxyTemplatesRenderServerProtocolGRPC(t *testing.T) {
+	initTestGlobals()
 	templates := []string{
 		filepath.Join("..", "examples", "haproxy.tmpl"),
 		filepath.Join("..", "examples", "haproxy.tmpl_header_based_routing"),
@@ -390,11 +588,11 @@ func TestHaproxyTemplatesRenderServerProtocolGRPC(t *testing.T) {
 			"grpc-http.example.com": {
 				ID:    "grpc-http.example.com",
 				Vhost: "grpc-http.example.com",
-				Tags:  map[string]string{"server_protocol": "grpc"},
+				Tags:  map[string]string{"server_protocol": " grpc "},
 				Hosts: []Host{{Host: "10.0.0.1", Port: 50051, PortType: "http"}},
 				Groups: map[string]HostGroup{
 					"default": {
-						Tags:  map[string]string{"server_protocol": "grpc"},
+						Tags:  map[string]string{"server_protocol": "   "},
 						Hosts: []Host{{Host: "10.0.0.1", Port: 50051, PortType: "http"}},
 					},
 				},
@@ -406,7 +604,7 @@ func TestHaproxyTemplatesRenderServerProtocolGRPC(t *testing.T) {
 				Hosts: []Host{{Host: "10.0.0.2", Port: 50051, PortType: "https"}},
 				Groups: map[string]HostGroup{
 					"default": {
-						Tags:  map[string]string{"server_protocol": "GRPC"},
+						Tags:  map[string]string{"server_protocol": " GRPC "},
 						Hosts: []Host{{Host: "10.0.0.2", Port: 50051, PortType: "https"}},
 					},
 				},
@@ -426,19 +624,10 @@ func TestHaproxyTemplatesRenderServerProtocolGRPC(t *testing.T) {
 		},
 	}
 
-	funcMap := template.FuncMap{
-		"tolower": strings.ToLower,
-		"datetime": func() string {
-			return "2026-01-01"
-		},
-		"hostport": func(host string, port any) string {
-			return net.JoinHostPort(host, fmt.Sprint(port))
-		},
-	}
-
 	for _, tmplFile := range templates {
 		t.Run(filepath.Base(tmplFile), func(t *testing.T) {
-			tmpl, err := template.New(filepath.Base(tmplFile)).Funcs(funcMap).ParseFiles(tmplFile)
+			t.Cleanup(resetTestTemplateCache)
+			tmpl, err := getTmpl(tmplFile)
 			if err != nil {
 				t.Fatalf("ParseFiles(%s) failed: %v", tmplFile, err)
 			}

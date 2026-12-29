@@ -100,6 +100,8 @@ type HAProxyManager struct {
 	config             *Config
 	apiManagerDisabled bool
 	apiManager         *HaproxyManager
+	// Runtime-only observations are not proof that a full reload applied the protocol.
+	observedProtocols map[string]string
 }
 
 func (pmgr *HAProxyManager) CheckConfig(testConfigPath string) error {
@@ -125,6 +127,15 @@ func (pmgr *HAProxyManager) Reconcile(data *RenderingData) error {
 		if err := updateProxyConfig(data); err != nil {
 			return err
 		}
+	} else {
+		for group, protocol := range data.currentBackendProtocols {
+			if previous, known := pmgr.observedProtocols[group]; known && previous != protocol {
+				logger.WithFields(logrus.Fields{
+					"backend_group": group, "previous_protocol": previous, "server_protocol": protocol,
+				}).Warn("HAProxy reloads are disabled: server_protocol changed; update the config and reload HAProxy manually for existing servers")
+			}
+		}
+		pmgr.observedProtocols = data.currentBackendProtocols
 	}
 
 	return pmgr.apiManager.ReconcileAllBackends(data, config.HaproxyDisableLargeBackendCountOptimisation)

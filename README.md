@@ -124,7 +124,7 @@ The complete behavior of Nixy is governed by `nixy.toml`. Below is the complete 
 | `haproxy_cmd` | string | `"haproxy"` | Path or command used to run haproxy checks. |
 | `haproxy_reload_cmd` | string | `"systemctl reload haproxy"`| Command triggered to gracefully reload HAProxy logic when config is altered. |
 | `haproxy_ignore_check` | boolean | `false` | When true, skips configuration syntax verification (`haproxy -c`). |
-| `haproxy_reload_disabled` | boolean | `false` | When true, prevents reloading HAProxy entirely. |
+| `haproxy_reload_disabled` | boolean | `false` | In runtime-only mode, the gateway warns when an existing group's `server_protocol` changes between syncs. It starts tracking on the first sync after startup. Update the config and reload HAProxy manually to apply the change to existing servers. |
 | `haproxysocketaddr` | string | `"/run/haproxy/admin.sock"` | Unix domain socket address providing HAProxy runtime APIs (utilized for dynamic upstream pool modification without restarts). |
 | `haproxy_disable_large_backend_count_optimisation` | boolean | `false` | Disables the optimization that uses a single aggregated `show servers state` call to fetch all backend states at once. By default, to avoid stale data and excessive API overhead (which could take upwards of 200s for 1000+ backends), Nixy uses a custom parser to fetch all backends in one call. Set to true only if there are compatibility issues with future HAProxy versions. |
 | `haproxy_server_name_prefix`| string | `"server"` | Prefix used for server names generated during template generation/backend syncs (e.g. `server_<IP>_<PORT>`). |
@@ -320,6 +320,7 @@ The following functions are available inside all templates:
 | `trim` | `trim s cutset` | `strings.Trim` |
 | `replace` | `replace s old new n` | `strings.Replace` |
 | `tolower` | `tolower s` | `strings.ToLower` |
+| `serverprotocol` | `serverprotocol $app.Tags $hostgrp.Tags` | Returns the trimmed, lowercase group protocol, falling back to the app protocol if blank. Pass `nil` for the group when rendering a whole app. |
 | `getenv` | `getenv key` | `os.Getenv` |
 | `datetime` | `datetime` | Returns current time (`time.Now`). |
 

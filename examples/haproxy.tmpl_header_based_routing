@@ -95,9 +95,7 @@ backend {{$id}}{{ $.HaproxyBackendNameSeparator }}{{$gid}}
   balance roundrobin
   http-request replace-header Host .* {{$app.Vhost}}
 
-  {{- $serverProto := index $hostgrp.Tags "server_protocol"}}
-  {{- if not $serverProto}}{{- $serverProto = index $app.Tags "server_protocol"}}{{- end}}
-  {{- $isGrpc := eq (tolower $serverProto) "grpc"}}
+  {{- $isGrpc := eq (serverprotocol $app.Tags $hostgrp.Tags) "grpc"}}
   {{- range $hostgrp.Hosts}}
   {{- if eq .PortType "https"}}
   server {{ $.HaproxyServerNamePrefix }}{{ $.HaproxyServerNameHostPortSeparator }}{{ .Host }}_{{ .Port }} {{ hostport .Host .Port }} {{$.HaproxyAddServerAttributesString}} {{$.HaproxyAddServerSSLAttributesString}}{{if $isGrpc}} {{$.HaproxyAddServerGRPCAttributesString}}{{end}}
